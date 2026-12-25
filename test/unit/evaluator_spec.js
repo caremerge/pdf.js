@@ -14,8 +14,9 @@
  */
 
 import { createIdFactory, XRefMock } from "./test_utils.js";
-import { Dict, Name } from "../../src/core/primitives.js";
+import { Dict, Name, RefSetCache } from "../../src/core/primitives.js";
 import { FormatError, OPS } from "../../src/shared/util.js";
+import { Lexer, Parser } from "../../src/core/parser.js";
 import { Stream, StringStream } from "../../src/core/stream.js";
 import { OperatorList } from "../../src/core/operator_list.js";
 import { PartialEvaluator } from "../../src/core/evaluator.js";
@@ -392,6 +393,115 @@ describe("evaluator", function () {
       } catch {
         expect(true).toEqual(true);
       }
+    });
+  });
+
+  describe("composite font widths", function () {
+    async function loadCompositeFont(encoding, metrics) {
+      const xref = new XRefMock();
+      const handler = new HandlerMock();
+      const evaluator = new PartialEvaluator({
+        xref,
+        handler,
+        pageIndex: 0,
+        idFactory: createIdFactory(/* pageIndex = */ 0),
+        fontCache: new RefSetCache(),
+        options: {
+          maxImageSize: -1,
+          disableFontFace: false,
+          ignoreErrors: false,
+          isEvalSupported: true,
+          isOffscreenCanvasSupported: false,
+          isImageDecoderSupported: false,
+          canvasMaxAreaInBytes: -1,
+          fontExtraProperties: true,
+          useSystemFonts: false,
+          cMapUrl: null,
+          standardFontDataUrl: null,
+        },
+      });
+      const parser = new Parser({
+        lexer: new Lexer(
+          new StringStream(
+            `<< /Type /Font /Subtype /Type0 /BaseFont /Test /Encoding /${encoding}
+               /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2
+                 /BaseFont /Test
+                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity)
+                                   /Supplement 0 >>
+                 /FontDescriptor << /Type /FontDescriptor /FontName /Test
+                   /Flags 32 /FontBBox [0 -200 1000 800] /ItalicAngle 0
+                   /Ascent 800 /Descent -200 /CapHeight 700 >>
+                 ${metrics} >>] >>`
+          )
+        ),
+        xref,
+      });
+      const fontResources = new Dict(xref);
+      fontResources.set("F1", parser.getObj());
+      const resources = new ResourcesMock();
+      resources.Font = fontResources;
+
+      const operatorList = await runOperatorListCheck(
+        evaluator,
+        new StringStream("BT /F1 12 Tf <0001> Tj ET"),
+        resources
+      );
+      const fontData = handler.inputs.find(
+        ({ name, data }) => name === "commonobj" && data[1] === "Font"
+      ).data[2];
+      expect(fontData.error).toBeFalsy();
+      return { fontData, operatorList };
+    }
+
+    it("should apply /W ranges", async function () {
+      const { fontData, operatorList } = await loadCompositeFont(
+        "Identity-H",
+        "/W [0 3 600]"
+      );
+      expect(fontData.widths.length).toEqual(4);
+      expect(fontData.widths[1]).toEqual(600);
+
+      const showIndex = operatorList.fnArray.indexOf(OPS.showText);
+      expect(operatorList.argsArray[showIndex][0][0].width).toEqual(600);
+    });
+
+    it("should apply /W2 ranges", async function () {
+      const { fontData } = await loadCompositeFont(
+        "Identity-V",
+        "/W2 [0 3 880 -500 1000]"
+      );
+      expect(fontData.vertical).toEqual(true);
+      expect(fontData.vmetrics.length).toEqual(4);
+      expect(fontData.vmetrics[1]).toEqual([880, -500, 1000]);
+    });
+
+    it("should limit /W ranges to valid CIDs", async function () {
+      const { fontData } = await loadCompositeFont(
+        "Identity-H",
+        "/W [-1000000000 10 500 0 500000 600]"
+      );
+      expect(fontData.widths.length).toEqual(0x10000);
+      expect(fontData.widths[0xffff]).toEqual(600);
+      expect(Object.keys(fontData.widths)).not.toContain("-1");
+    });
+
+    it("should limit /W2 ranges to valid CIDs", async function () {
+      const { fontData } = await loadCompositeFont(
+        "Identity-V",
+        "/W2 [-1000000000 10 880 -500 1000 0 500000 880 -500 1000]"
+      );
+      expect(fontData.vmetrics.length).toEqual(0x10000);
+      expect(fontData.vmetrics[0xffff]).toEqual([880, -500, 1000]);
+      expect(Object.keys(fontData.vmetrics)).not.toContain("-1");
+    });
+
+    it("should limit the total size of overlapping /W ranges", async function () {
+      const { fontData } = await loadCompositeFont(
+        "Identity-H",
+        `/W [${"0 65535 600 ".repeat(4)} 0 65535 500]`
+      );
+      expect(fontData.widths.length).toEqual(0x10000);
+      expect(fontData.widths[1]).toEqual(600);
     });
   });
 

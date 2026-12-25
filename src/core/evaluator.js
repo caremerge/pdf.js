@@ -109,6 +109,12 @@ const TEXT_CHUNK_BATCH_SIZE = 10;
 
 const deferred = Promise.resolve();
 
+const MAX_CID = 0xffff;
+
+// Overlapping /W and /W2 ranges can repeatedly cover the entire CID space,
+// hence limit the total number of entries that ranges may fill in.
+const MAX_CID_RANGE_FILL = 4 * (MAX_CID + 1);
+
 // Convert PDF blend mode names to HTML5 blend mode names.
 function normalizeBlendMode(value, parsingArray = false) {
   if (Array.isArray(value)) {
@@ -3933,6 +3939,7 @@ class PartialEvaluator {
     if (properties.composite) {
       const dw = dict.get("DW");
       defaultWidth = typeof dw === "number" ? Math.ceil(dw) : 1000;
+      let rangeFillBudget = MAX_CID_RANGE_FILL;
 
       const widths = dict.get("W");
       if (Array.isArray(widths)) {
@@ -3956,8 +3963,15 @@ class PartialEvaluator {
             if (typeof width !== "number") {
               continue;
             }
-            for (let j = start; j <= code; j++) {
+            const first = Math.max(start, 0),
+              last = Math.min(code, MAX_CID);
+            if (last - first + 1 > rangeFillBudget) {
+              warn("extractWidths - ignoring /W data above the range limit.");
+              break;
+            }
+            for (let j = first; j <= last; j++) {
               glyphsWidths[j] = width;
+              rangeFillBudget--;
             }
           } else {
             break; // Invalid /W data.
@@ -3999,8 +4013,17 @@ class PartialEvaluator {
               if (!isNumberArray(vmetric, null)) {
                 continue;
               }
-              for (let j = start; j <= code; j++) {
+              const first = Math.max(start, 0),
+                last = Math.min(code, MAX_CID);
+              if (last - first + 1 > rangeFillBudget) {
+                warn(
+                  "extractWidths - ignoring /W2 data above the range limit."
+                );
+                break;
+              }
+              for (let j = first; j <= last; j++) {
                 glyphsVMetrics[j] = vmetric;
+                rangeFillBudget--;
               }
             } else {
               break; // Invalid /W2 data.
