@@ -14,7 +14,7 @@
  */
 
 import { createIdFactory, XRefMock } from "./test_utils.js";
-import { Dict, Name } from "../../src/core/primitives.js";
+import { Dict, Name, RefSetCache } from "../../src/core/primitives.js";
 import { FormatError, OPS } from "../../src/shared/util.js";
 import { Stream, StringStream } from "../../src/core/stream.js";
 import { OperatorList } from "../../src/core/operator_list.js";
@@ -413,5 +413,77 @@ describe("evaluator", function () {
       expect(operatorList.totalLength).toEqual(2);
       expect(operatorList.length).toEqual(0);
     });
+  });
+
+  describe("composite fonts without a font file", function () {
+    function createType0Font(lastChar) {
+      const descriptor = new Dict();
+      descriptor.set("Type", Name.get("FontDescriptor"));
+      descriptor.set("FontName", Name.get("NotARealFont"));
+      descriptor.set("Flags", 32);
+      descriptor.set("FontBBox", [0, 0, 1000, 1000]);
+      descriptor.set("ItalicAngle", 0);
+      descriptor.set("Ascent", 800);
+      descriptor.set("Descent", -200);
+
+      const systemInfo = new Dict();
+      systemInfo.set("Registry", "Adobe");
+      systemInfo.set("Ordering", "Identity");
+      systemInfo.set("Supplement", 0);
+
+      const cidFont = new Dict();
+      cidFont.set("Type", Name.get("Font"));
+      cidFont.set("Subtype", Name.get("CIDFontType2"));
+      cidFont.set("BaseFont", Name.get("NotARealFont"));
+      cidFont.set("CIDSystemInfo", systemInfo);
+      cidFont.set("FontDescriptor", descriptor);
+      cidFont.set("FirstChar", 0);
+      cidFont.set("LastChar", lastChar);
+
+      const font = new Dict();
+      font.set("Type", Name.get("Font"));
+      font.set("Subtype", Name.get("Type0"));
+      font.set("BaseFont", Name.get("NotARealFont"));
+      font.set("Encoding", Name.get("Identity-H"));
+      font.set("DescendantFonts", [cidFont]);
+      return font;
+    }
+
+    for (const useSystemFonts of [true, false]) {
+      it(`should bound the identity map by the 16-bit code range (useSystemFonts: ${useSystemFonts})`, async function () {
+        const evaluator = new PartialEvaluator({
+          xref: new XRefMock(),
+          handler: new HandlerMock(),
+          pageIndex: 0,
+          idFactory: createIdFactory(/* pageIndex = */ 0),
+          fontCache: new RefSetCache(),
+          systemFontCache: new Map(),
+          options: {
+            ignoreErrors: true,
+            disableFontFace: !useSystemFonts,
+            useSystemFonts,
+          },
+        });
+
+        const loadFont = async lastChar => {
+          const { font } = await evaluator.loadFont(
+            "F1",
+            createType0Font(lastChar),
+            null
+          );
+          return font;
+        };
+
+        const modest = await loadFont(0xff);
+        expect(modest.toFontChar.length).toEqual(0x100);
+        expect(modest.toUnicode.get(0x41)).toEqual("A");
+
+        for (const lastChar of [2_000_000, 2 ** 31 - 1]) {
+          const font = await loadFont(lastChar);
+          expect(font.toFontChar.length).toEqual(0x10000);
+          expect(font.toUnicode.length).toEqual(0x10000);
+        }
+      });
+    }
   });
 });
