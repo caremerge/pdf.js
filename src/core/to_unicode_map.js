@@ -64,8 +64,10 @@ class ToUnicodeMap {
 
 class IdentityToUnicodeMap {
   constructor(firstChar, lastChar) {
-    this.firstChar = firstChar;
-    this.lastChar = lastChar;
+    // Character codes are at most 16 bits; never span more than that range,
+    // since `forEach` visits every code within it.
+    this.firstChar = Math.max(firstChar, 0);
+    this.lastChar = Math.min(lastChar, 0xffff);
   }
 
   get length() {

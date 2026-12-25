@@ -4155,6 +4155,8 @@ class PartialEvaluator {
     if (!Number.isInteger(lastChar)) {
       lastChar = composite ? 0xffff : 0xff;
     }
+    firstChar = Math.min(Math.max(firstChar, 0), 0xffff);
+    lastChar = Math.min(Math.max(lastChar, 0), 0xffff);
     const descriptor = dict.get("FontDescriptor");
     const toUnicode = dict.get("ToUnicode") || baseDict.get("ToUnicode");
 
