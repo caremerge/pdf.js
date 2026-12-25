@@ -64,6 +64,11 @@ const QeTable = [
   { qe: 0x5601, nmps: 46, nlps: 46, switchFlag: 0 },
 ];
 
+// A valid stream only makes the decoder read a few bytes beyond its end (or
+// beyond its terminating marker), so anything past this limit means that the
+// data is truncated or crafted and no longer carries any information.
+const MAX_FILL_BYTES = 64;
+
 /**
  * This class implements the QM Coder decoding as defined in
  *   JPEG 2000 Part I Final Committee Draft Version 1.0
@@ -79,6 +84,7 @@ class ArithmeticDecoder {
     this.data = data;
     this.bp = start;
     this.dataEnd = end;
+    this.fillBytes = 0;
 
     this.chigh = data[start];
     this.clow = 0;
@@ -100,6 +106,7 @@ class ArithmeticDecoder {
       if (data[bp + 1] > 0x8f) {
         this.clow += 0xff00;
         this.ct = 8;
+        this.fillBytes++;
       } else {
         bp++;
         this.clow += data[bp] << 9;
@@ -108,7 +115,12 @@ class ArithmeticDecoder {
       }
     } else {
       bp++;
-      this.clow += bp < this.dataEnd ? data[bp] << 8 : 0xff00;
+      if (bp < this.dataEnd) {
+        this.clow += data[bp] << 8;
+      } else {
+        this.clow += 0xff00;
+        this.fillBytes++;
+      }
       this.ct = 8;
       this.bp = bp;
     }
@@ -116,6 +128,15 @@ class ArithmeticDecoder {
       this.chigh += this.clow >> 16;
       this.clow &= 0xffff;
     }
+  }
+
+  /**
+   * Whether the decoder has been fed far more synthesized 0xFF bytes than a
+   * valid stream needs. Loops that only stop on a decoded value, e.g. an
+   * out-of-band marker, must check this to avoid spinning on filler data.
+   */
+  get exhausted() {
+    return this.fillBytes > MAX_FILL_BYTES;
   }
 
   // C.3.2 Decoding a decision (DECODE)

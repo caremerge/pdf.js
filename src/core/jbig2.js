@@ -31,6 +31,30 @@ class Jbig2Error extends BaseException {
   }
 }
 
+// Upper bounds for page, region and symbol bitmaps, so that declared sizes
+// can't make the decoder loop, or allocate rows, for (almost) ever.
+const MAX_BITMAP_PIXELS = 2 ** 28;
+const MAX_BITMAP_HEIGHT = 2 ** 18;
+
+function checkBitmapSize(width, height) {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 0 ||
+    height < 0 ||
+    height > MAX_BITMAP_HEIGHT ||
+    width * height > MAX_BITMAP_PIXELS
+  ) {
+    throw new Jbig2Error(`invalid bitmap size: ${width}x${height}`);
+  }
+}
+
+function checkDecoderNotExhausted(huffman, decoder) {
+  if (!huffman && decoder.exhausted) {
+    throw new Jbig2Error("unexpected end of arithmetically coded data");
+  }
+}
+
 // Utility data structures
 class ContextCache {
   getContexts(id) {
@@ -611,6 +635,7 @@ function decodeSymbolDictionary(
   }
 
   while (newSymbols.length < numberOfNewSymbols) {
+    checkDecoderNotExhausted(huffman, decoder);
     const deltaHeight = huffman
       ? huffmanTables.tableDeltaHeight.decode(huffmanInput)
       : decodeInteger(contextCache, "IADH", decoder); // 6.5.6
@@ -618,15 +643,28 @@ function decodeSymbolDictionary(
     let currentWidth = 0,
       totalWidth = 0;
     const firstSymbol = huffman ? symbolWidths.length : 0;
+    const symbolsBefore = huffman ? symbolWidths.length : newSymbols.length;
     while (true) {
+      checkDecoderNotExhausted(huffman, decoder);
       const deltaWidth = huffman
         ? huffmanTables.tableDeltaWidth.decode(huffmanInput)
         : decodeInteger(contextCache, "IADW", decoder); // 6.5.7
       if (deltaWidth === null) {
         break; // OOB
       }
+      if (
+        (huffman ? symbolWidths.length : newSymbols.length) >=
+        numberOfNewSymbols
+      ) {
+        throw new Jbig2Error("symbol dictionary has too many symbols");
+      }
       currentWidth += deltaWidth;
       totalWidth += currentWidth;
+      checkBitmapSize(currentWidth, currentHeight);
+      if (huffman) {
+        // The symbols of a height class are decoded as one collective bitmap.
+        checkBitmapSize(totalWidth, currentHeight);
+      }
       let bitmap;
       if (refinement) {
         // 6.5.8.2 Refinement/aggregate-coded symbol bitmap
@@ -693,6 +731,9 @@ function decodeSymbolDictionary(
         newSymbols.push(bitmap);
       }
     }
+    if ((huffman ? symbolWidths.length : newSymbols.length) === symbolsBefore) {
+      throw new Jbig2Error("symbol dictionary has an empty height class");
+    }
     if (huffman && !refinement) {
       // 6.5.9 Height class collective bitmap
       const bitmapSize = huffmanTables.tableBitmapSize.decode(huffmanInput);
@@ -749,16 +790,29 @@ function decodeSymbolDictionary(
   const exportedSymbols = [],
     flags = [];
   let currentFlag = false,
+    previousRunLength = -1,
     i,
     ii;
   const totalSymbolsLength = symbols.length + numberOfNewSymbols;
   while (flags.length < totalSymbolsLength) {
-    let runLength = huffman
+    checkDecoderNotExhausted(huffman, decoder);
+    const runLength = huffman
       ? tableB1.decode(huffmanInput)
       : decodeInteger(contextCache, "IAEX", decoder);
-    while (runLength--) {
+    // A zero-length run is only meaningful to switch the flag, hence two
+    // consecutive ones can't occur in valid data.
+    if (
+      !Number.isInteger(runLength) ||
+      runLength < 0 ||
+      runLength > totalSymbolsLength - flags.length ||
+      (runLength === 0 && previousRunLength === 0)
+    ) {
+      throw new Jbig2Error(`invalid export run length: ${runLength}`);
+    }
+    for (let j = 0; j < runLength; j++) {
       flags.push(currentFlag);
     }
+    previousRunLength = runLength;
     currentFlag = !currentFlag;
   }
   for (i = 0, ii = symbols.length; i < ii; i++) {
@@ -798,6 +852,16 @@ function decodeTextRegion(
   if (huffman && refinement) {
     throw new Jbig2Error("refinement with Huffman is not supported");
   }
+  checkBitmapSize(width, height);
+  if (
+    !Number.isInteger(numberOfSymbolInstances) ||
+    numberOfSymbolInstances < 0 ||
+    numberOfSymbolInstances > width * height
+  ) {
+    throw new Jbig2Error(
+      `invalid number of symbol instances: ${numberOfSymbolInstances}`
+    );
+  }
 
   // Prepare bitmap
   const bitmap = [];
@@ -821,6 +885,7 @@ function decodeTextRegion(
   let firstS = 0;
   i = 0;
   while (i < numberOfSymbolInstances) {
+    checkDecoderNotExhausted(huffman, decoder);
     const deltaT = huffman
       ? huffmanTables.tableDeltaT.decode(huffmanInput)
       : decodeInteger(contextCache, "IADT", decoder); // 6.4.6
@@ -946,6 +1011,10 @@ function decodeTextRegion(
       if (deltaS === null) {
         break; // OOB
       }
+      if (i >= numberOfSymbolInstances) {
+        break;
+      }
+      checkDecoderNotExhausted(huffman, decoder);
       currentS += increment + deltaS + dsOffset;
     } while (true);
   }
@@ -1287,13 +1356,15 @@ function readSegments(header, data, start, end) {
 
 // 7.4.1 Region segment information field
 function readRegionSegmentInformation(data, start) {
-  return {
+  const info = {
     width: readUint32(data, start),
     height: readUint32(data, start + 4),
     x: readUint32(data, start + 8),
     y: readUint32(data, start + 12),
     combinationOperator: data[start + 16] & 7,
   };
+  checkBitmapSize(info.width, info.height);
+  return info;
 }
 const RegionSegmentInformationFieldLength = 17;
 
@@ -1473,6 +1544,7 @@ function processSegment(segment, visitor) {
       if (pageInfo.height === 0xffffffff) {
         delete pageInfo.height;
       }
+      checkBitmapSize(pageInfo.width, pageInfo.height ?? 0);
       const pageSegmentFlags = data[position + 16];
       readUint16(data, position + 17); // pageStripingInformation
       pageInfo.lossless = !!(pageSegmentFlags & 1);
