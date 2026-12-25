@@ -14,6 +14,7 @@
  */
 
 import { BaseException, warn } from "../shared/util.js";
+import { ImageSizeLimit } from "./core_utils.js";
 import OpenJPEG from "../../external/openjpeg/openjpeg.js";
 import { Stream } from "./stream.js";
 
@@ -28,6 +29,10 @@ class JpxImage {
 
   static decode(data, decoderOptions) {
     decoderOptions ||= {};
+    const size = this.#parseSize(new Stream(data));
+    if (size) {
+      ImageSizeLimit.check(size.width, size.height, size.componentsCount);
+    }
     this.#module ||= OpenJPEG({ warn });
     const imageData = this.#module.decode(data, decoderOptions);
     if (typeof imageData === "string") {
@@ -48,6 +53,14 @@ class JpxImage {
         throw new JpxError("Invalid data format, must be a TypedArray.");
       }
     }
+    const size = this.#parseSize(stream);
+    if (!size) {
+      throw new JpxError("No size marker found in JPX stream");
+    }
+    return size;
+  }
+
+  static #parseSize(stream) {
     // No need to use OpenJPEG here since we're only getting very basic
     // information which are located in the first bytes of the file.
     let newByte = stream.getByte();
@@ -73,7 +86,7 @@ class JpxImage {
         };
       }
     }
-    throw new JpxError("No size marker found in JPX stream");
+    return null;
   }
 }
 

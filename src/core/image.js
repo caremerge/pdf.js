@@ -28,6 +28,7 @@ import { BaseStream } from "./base_stream.js";
 import { ColorSpace } from "./colorspace.js";
 import { DecodeStream } from "./decode_stream.js";
 import { ImageResizer } from "./image_resizer.js";
+import { ImageSizeLimit } from "./core_utils.js";
 import { JpegStream } from "./jpeg_stream.js";
 import { JpxImage } from "./jpx.js";
 import { Name } from "./primitives.js";
@@ -158,6 +159,7 @@ class PDFImage {
         `Invalid image width: ${width} or height: ${height}`
       );
     }
+    ImageSizeLimit.check(width, height);
     this.width = width;
     this.height = height;
 

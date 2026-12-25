@@ -17,6 +17,7 @@ import {
   AnnotationEditorPrefix,
   assert,
   BaseException,
+  FormatError,
   hexNumbers,
   objectSize,
   stringToPDFString,
@@ -65,6 +66,38 @@ class XRefEntryException extends BaseException {
 class XRefParseException extends BaseException {
   constructor(msg) {
     super(msg, "XRefParseException");
+  }
+}
+
+// Hard limits for the sizes that image codec headers (and DecodeParms) can
+// request, which apply even when the `maxImageSize` option is disabled.
+const MAX_IMAGE_DIMENSION = 2 ** 20;
+const MAX_IMAGE_SAMPLES = 2 ** 30;
+
+class ImageSizeLimit {
+  static #maxImageSize = -1;
+
+  static setOptions({ maxImageSize = -1 }) {
+    this.#maxImageSize = maxImageSize;
+  }
+
+  /**
+   * Must be called before allocating any buffer whose size is derived from
+   * dimensions found in image data, since those may differ from the
+   * Width/Height entries that were checked in the image dictionary.
+   */
+  static check(width, height, components = 1) {
+    const pixels = width * height;
+    if (
+      width > MAX_IMAGE_DIMENSION ||
+      height > MAX_IMAGE_DIMENSION ||
+      pixels * components > MAX_IMAGE_SAMPLES ||
+      (this.#maxImageSize !== -1 && pixels > this.#maxImageSize)
+    ) {
+      throw new FormatError(
+        `Image size ${width}x${height} exceeds the maximum allowed size.`
+      );
+    }
   }
 }
 
@@ -707,6 +740,7 @@ export {
   getParentToUpdate,
   getRotationMatrix,
   getSizeInBytes,
+  ImageSizeLimit,
   isAscii,
   isBooleanArray,
   isNumberArray,
