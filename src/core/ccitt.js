@@ -20,6 +20,7 @@
  */
 
 import { FormatError, info } from "../shared/util.js";
+import { ImageSizeLimit } from "./core_utils.js";
 
 /**
  * @typedef {Object} CCITTFaxDecoderSource
@@ -479,6 +480,8 @@ class CCITTFaxDecoder {
     this.rows = options.Rows || 0;
     this.eoblock = options.EndOfBlock ?? true;
     this.black = options.BlackIs1 || false;
+
+    ImageSizeLimit.check(this.columns, Math.max(this.rows, 1));
 
     this.codingLine = new Uint32Array(this.columns + 1);
     this.refLine = new Uint32Array(this.columns + 2);

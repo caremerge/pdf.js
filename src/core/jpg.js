@@ -14,8 +14,8 @@
  */
 
 import { assert, BaseException, warn } from "../shared/util.js";
+import { ImageSizeLimit, readUint16 } from "./core_utils.js";
 import { grayToRGBA } from "../shared/image_utils.js";
-import { readUint16 } from "./core_utils.js";
 
 class JpegError extends BaseException {
   constructor(msg) {
@@ -745,6 +745,11 @@ function findNextFileMarker(data, currentPos, startPos = currentPos) {
 }
 
 function prepareComponents(frame) {
+  ImageSizeLimit.check(
+    frame.samplesPerLine,
+    frame.scanLines,
+    frame.components.length
+  );
   const mcusPerLine = Math.ceil(frame.samplesPerLine / 8 / frame.maxH);
   const mcusPerColumn = Math.ceil(frame.scanLines / 8 / frame.maxV);
   for (const component of frame.components) {

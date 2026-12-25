@@ -16,6 +16,7 @@
 import { DecodeStream } from "./decode_stream.js";
 import { Dict } from "./primitives.js";
 import { FormatError } from "../shared/util.js";
+import { ImageSizeLimit } from "./core_utils.js";
 
 class PredictorStream extends DecodeStream {
   constructor(str, maybeLength, params) {
@@ -41,6 +42,11 @@ class PredictorStream extends DecodeStream {
     const colors = (this.colors = params.get("Colors") || 1);
     const bits = (this.bits = params.get("BPC", "BitsPerComponent") || 8);
     const columns = (this.columns = params.get("Columns") || 1);
+
+    if (bits > 16) {
+      throw new FormatError(`Unsupported predictor bits: ${bits}`);
+    }
+    ImageSizeLimit.check(columns * colors, 1);
 
     this.pixBytes = (colors * bits + 7) >> 3;
     this.rowBytes = (columns * colors * bits + 7) >> 3;

@@ -15,6 +15,7 @@
 
 import { BaseException, shadow } from "../shared/util.js";
 import {
+  ImageSizeLimit,
   log2,
   MAX_INT_32,
   MIN_INT_32,
@@ -341,6 +342,8 @@ function decodeBitmap(
   at,
   decodingContext
 ) {
+  ImageSizeLimit.check(width, height);
+
   if (mmr) {
     const input = new Reader(
       decodingContext.data,
@@ -505,6 +508,8 @@ function decodeRefinement(
   at,
   decodingContext
 ) {
+  ImageSizeLimit.check(width, height);
+
   let codingTemplate = RefinementTemplates[templateIndex].coding;
   if (templateIndex === 0) {
     codingTemplate = codingTemplate.concat([at[0]]);
@@ -798,6 +803,7 @@ function decodeTextRegion(
   if (huffman && refinement) {
     throw new Jbig2Error("refinement with Huffman is not supported");
   }
+  ImageSizeLimit.check(width, height);
 
   // Prepare bitmap
   const bitmap = [];
@@ -1287,13 +1293,15 @@ function readSegments(header, data, start, end) {
 
 // 7.4.1 Region segment information field
 function readRegionSegmentInformation(data, start) {
-  return {
+  const regionInfo = {
     width: readUint32(data, start),
     height: readUint32(data, start + 4),
     x: readUint32(data, start + 8),
     y: readUint32(data, start + 12),
     combinationOperator: data[start + 16] & 7,
   };
+  ImageSizeLimit.check(regionInfo.width, regionInfo.height);
+  return regionInfo;
 }
 const RegionSegmentInformationFieldLength = 17;
 
@@ -1579,6 +1587,7 @@ function parseJbig2(data) {
 
 class SimpleSegmentVisitor {
   onPageInformation(info) {
+    ImageSizeLimit.check(info.width, info.height ?? 1);
     this.currentPageInfo = info;
     const rowSize = (info.width + 7) >> 3;
     const buffer = new Uint8ClampedArray(rowSize * info.height);
