@@ -16,6 +16,7 @@
 import { CMap, CMapFactory, IdentityCMap } from "../../src/core/cmap.js";
 import { CMAP_URL } from "./test_utils.js";
 import { DefaultCMapReaderFactory } from "../../src/display/api.js";
+import { FormatError } from "../../src/shared/util.js";
 import { Name } from "../../src/core/primitives.js";
 import { StringStream } from "../../src/core/stream.js";
 
@@ -117,6 +118,43 @@ describe("cmap", function () {
     cmap.readCharCode(String.fromCharCode(0, 0, 0, 3), 0, c);
     expect(c.charcode).toEqual(3);
     expect(c.length).toEqual(4);
+  });
+
+  it("decodes with many overlapping codespace ranges", async function () {
+    const ranges = [];
+    for (let i = 0; i < 5000; i++) {
+      // Non-matching single-byte ranges, plus some with low > high.
+      ranges.push(i % 2 ? "<00> <00>" : "<20> <10>");
+    }
+    ranges.push("<8140> <817F>", "<8150> <81FE>", "<41> <41>");
+    const str =
+      `${ranges.length} begincodespacerange\n` +
+      ranges.join("\n") +
+      "\nendcodespacerange\n";
+    const cmap = await CMapFactory.create({ encoding: new StringStream(str) });
+    const c = {};
+    const text = "A\x81\x90\x10";
+    cmap.readCharCode(text, 0, c);
+    expect(c).toEqual({ charcode: 0x41, length: 1 });
+    cmap.readCharCode(text, 1, c);
+    expect(c).toEqual({ charcode: 0x8190, length: 2 });
+    cmap.readCharCode(text, 3, c);
+    expect(c).toEqual({ charcode: 0, length: 1 });
+
+    expect(cmap.getCharCodeLength(0x00)).toEqual(1);
+    expect(cmap.getCharCodeLength(0x81fe)).toEqual(2);
+    expect(cmap.getCharCodeLength(0x8200)).toEqual(1);
+  });
+
+  it("rejects too many codespace ranges", async function () {
+    const rangeCount = 400000;
+    const str =
+      `${rangeCount} begincodespacerange\n` +
+      "<00> <00>\n".repeat(rangeCount) +
+      "endcodespacerange\n";
+    await expectAsync(
+      CMapFactory.create({ encoding: new StringStream(str) })
+    ).toBeRejectedWithError(FormatError, /too many codespace ranges/);
   });
 
   it("decodes 4 byte codespace ranges", async function () {

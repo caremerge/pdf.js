@@ -198,8 +198,21 @@ const BUILT_IN_CMAPS = [
 // large ranges, such as e.g. 0xFFFFFFFF (fixes issue11922_reduced.pdf).
 const MAX_MAP_RANGE = 2 ** 24 - 1; // = 0xFFFFFF
 
+// The built-in CMaps use at most a handful of codespace ranges, hence this
+// limit is very generous while still bounding the work done for corrupt data.
+const MAX_CODESPACE_RANGES = 10000;
+
+class CodespaceRangeLimitError extends FormatError {
+  constructor() {
+    super(`CMap has too many codespace ranges (> ${MAX_CODESPACE_RANGES}).`);
+  }
+}
+
 // CMap, not to be confused with TrueType's cmap.
 class CMap {
+  // Sorted and merged copy of `codespaceRanges`, used for character lookups.
+  #codespaceLookup = null;
+
   constructor(builtInCMap = false) {
     // Codespace ranges are stored as follows:
     // [[1BytePairs], [2BytePairs], [3BytePairs], [4BytePairs]]
@@ -218,8 +231,60 @@ class CMap {
   }
 
   addCodespaceRange(n, low, high) {
+    if (this.numCodespaceRanges >= MAX_CODESPACE_RANGES) {
+      throw new CodespaceRangeLimitError();
+    }
     this.codespaceRanges[n - 1].push(low, high);
     this.numCodespaceRanges++;
+    this.#codespaceLookup = null;
+  }
+
+  #getCodespaceLookup() {
+    if (this.#codespaceLookup) {
+      return this.#codespaceLookup;
+    }
+    // Only the code length matters for a match, so the ranges of each length
+    // can be merged into sorted, disjoint intervals and binary searched.
+    const lookup = [];
+    for (const codespaceRange of this.codespaceRanges) {
+      const pairs = [];
+      for (let k = 0, kk = codespaceRange.length; k < kk; k += 2) {
+        const low = codespaceRange[k],
+          high = codespaceRange[k + 1];
+        if (low <= high) {
+          pairs.push([low, high]);
+        }
+      }
+      pairs.sort((a, b) => a[0] - b[0]);
+
+      const merged = [];
+      for (const [low, high] of pairs) {
+        const last = merged.length - 1;
+        if (last >= 0 && low <= merged[last] + 1) {
+          merged[last] = Math.max(merged[last], high);
+        } else {
+          merged.push(low, high);
+        }
+      }
+      lookup.push(merged);
+    }
+    return (this.#codespaceLookup = lookup);
+  }
+
+  static #inRanges(ranges, code) {
+    let lo = 0,
+      hi = (ranges.length >> 1) - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (code < ranges[2 * mid]) {
+        hi = mid - 1;
+      } else if (code > ranges[2 * mid + 1]) {
+        lo = mid + 1;
+      } else {
+        return true;
+      }
+    }
+    return false;
   }
 
   mapCidRange(low, high, dstLow) {
@@ -319,21 +384,15 @@ class CMap {
 
   readCharCode(str, offset, out) {
     let c = 0;
-    const codespaceRanges = this.codespaceRanges;
+    const codespaceRanges = this.#getCodespaceLookup();
     // 9.7.6.2 CMap Mapping
     // The code length is at most 4.
     for (let n = 0, nn = codespaceRanges.length; n < nn; n++) {
       c = ((c << 8) | str.charCodeAt(offset + n)) >>> 0;
-      // Check each codespace range to see if it falls within.
-      const codespaceRange = codespaceRanges[n];
-      for (let k = 0, kk = codespaceRange.length; k < kk; ) {
-        const low = codespaceRange[k++];
-        const high = codespaceRange[k++];
-        if (c >= low && c <= high) {
-          out.charcode = c;
-          out.length = n + 1;
-          return;
-        }
+      if (CMap.#inRanges(codespaceRanges[n], c)) {
+        out.charcode = c;
+        out.length = n + 1;
+        return;
       }
     }
     out.charcode = 0;
@@ -341,16 +400,10 @@ class CMap {
   }
 
   getCharCodeLength(charCode) {
-    const codespaceRanges = this.codespaceRanges;
+    const codespaceRanges = this.#getCodespaceLookup();
     for (let n = 0, nn = codespaceRanges.length; n < nn; n++) {
-      // Check each codespace range to see if it falls within.
-      const codespaceRange = codespaceRanges[n];
-      for (let k = 0, kk = codespaceRange.length; k < kk; ) {
-        const low = codespaceRange[k++];
-        const high = codespaceRange[k++];
-        if (charCode >= low && charCode <= high) {
-          return n + 1;
-        }
+      if (CMap.#inRanges(codespaceRanges[n], charCode)) {
+        return n + 1;
       }
     }
     return 1;
@@ -628,7 +681,10 @@ async function parseCMap(cMap, lexer, fetchBuiltInCMap, useCMap) {
         }
       }
     } catch (ex) {
-      if (ex instanceof MissingDataException) {
+      if (
+        ex instanceof MissingDataException ||
+        ex instanceof CodespaceRangeLimitError
+      ) {
         throw ex;
       }
       warn("Invalid cMap data: " + ex);
@@ -654,9 +710,11 @@ async function extendCMap(cMap, fetchBuiltInCMap, useCMap) {
   if (cMap.numCodespaceRanges === 0) {
     const useCodespaceRanges = cMap.useCMap.codespaceRanges;
     for (let i = 0; i < useCodespaceRanges.length; i++) {
-      cMap.codespaceRanges[i] = useCodespaceRanges[i].slice();
+      const codespaceRange = useCodespaceRanges[i];
+      for (let k = 0, kk = codespaceRange.length; k < kk; k += 2) {
+        cMap.addCodespaceRange(i + 1, codespaceRange[k], codespaceRange[k + 1]);
+      }
     }
-    cMap.numCodespaceRanges = cMap.useCMap.numCodespaceRanges;
   }
   // Merge the map into the current one, making sure not to override
   // any previously defined entries.

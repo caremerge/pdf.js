@@ -14,9 +14,10 @@
  */
 
 import { createIdFactory, XRefMock } from "./test_utils.js";
-import { Dict, Name } from "../../src/core/primitives.js";
+import { Dict, Name, RefSetCache } from "../../src/core/primitives.js";
 import { FormatError, OPS } from "../../src/shared/util.js";
 import { Stream, StringStream } from "../../src/core/stream.js";
+import { ErrorFont } from "../../src/core/fonts.js";
 import { OperatorList } from "../../src/core/operator_list.js";
 import { PartialEvaluator } from "../../src/core/evaluator.js";
 import { WorkerTask } from "../../src/core/worker.js";
@@ -412,6 +413,95 @@ describe("evaluator", function () {
 
       expect(operatorList.totalLength).toEqual(2);
       expect(operatorList.length).toEqual(0);
+    });
+  });
+
+  describe("Type0 fonts", function () {
+    function codespaceEncoding(rangeCount) {
+      return new StringStream(
+        `${rangeCount} begincodespacerange\n` +
+          "<00> <00>\n".repeat(rangeCount) +
+          "endcodespacerange\n"
+      );
+    }
+
+    function type0Resources(encoding) {
+      const cidSystemInfo = new Dict();
+      cidSystemInfo.set("Registry", "Adobe");
+      cidSystemInfo.set("Ordering", "Identity");
+      cidSystemInfo.set("Supplement", 0);
+
+      const descriptor = new Dict();
+      descriptor.set("FontName", Name.get("TestFont"));
+      descriptor.set("Flags", 32);
+
+      const descendant = new Dict();
+      descendant.set("Type", Name.get("Font"));
+      descendant.set("Subtype", Name.get("CIDFontType0"));
+      descendant.set("BaseFont", Name.get("TestFont"));
+      descendant.set("CIDSystemInfo", cidSystemInfo);
+      descendant.set("FontDescriptor", descriptor);
+
+      const font = new Dict();
+      font.set("Type", Name.get("Font"));
+      font.set("Subtype", Name.get("Type0"));
+      font.set("BaseFont", Name.get("TestFont"));
+      font.set("Encoding", encoding);
+      font.set("DescendantFonts", [descendant]);
+
+      const fonts = new Dict();
+      fonts.set("F1", font);
+      const resources = new Dict();
+      resources.set("Font", fonts);
+      return { font, resources };
+    }
+
+    function createEvaluator() {
+      return new PartialEvaluator({
+        xref: new XRefMock(),
+        handler: new HandlerMock(),
+        pageIndex: 0,
+        idFactory: createIdFactory(/* pageIndex = */ 0),
+        fontCache: new RefSetCache(),
+        builtInCMapCache: new Map(),
+        systemFontCache: new Map(),
+      });
+    }
+
+    async function showText(evaluator, resources, text) {
+      const operatorList = await runOperatorListCheck(
+        evaluator,
+        new StringStream(`BT /F1 12 Tf (${text}) Tj ET`),
+        resources
+      );
+      const index = operatorList.fnArray.indexOf(OPS.showText);
+      return index === -1 ? [] : operatorList.argsArray[index][0];
+    }
+
+    it("should decode text with an embedded encoding", async function () {
+      const { font, resources } = type0Resources(codespaceEncoding(2));
+      const evaluator = createEvaluator();
+      const text = "A".repeat(8000);
+
+      const glyphs = await showText(evaluator, resources, text);
+      expect(glyphs.length).toEqual(text.length);
+
+      const translated = await evaluator.fontCache.get(font.cacheKey);
+      expect(translated.font).not.toBeInstanceOf(ErrorFont);
+      expect(translated.font.getCharPositions(text).length).toEqual(
+        text.length
+      );
+    });
+
+    it("should reject an encoding with too many codespace ranges", async function () {
+      const { font, resources } = type0Resources(codespaceEncoding(400000));
+      const evaluator = createEvaluator();
+
+      const glyphs = await showText(evaluator, resources, "A".repeat(8000));
+      expect(glyphs.length).toEqual(0);
+
+      const translated = await evaluator.fontCache.get(font.cacheKey);
+      expect(translated.font).toBeInstanceOf(ErrorFont);
     });
   });
 });
